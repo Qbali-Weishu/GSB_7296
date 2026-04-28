@@ -1,0 +1,12 @@
+# Test domains for certificate expiry checker
+# Format: hostname:port (port is optional, defaults to 443)
+
+# Local test servers with different certificate states
+localhost:8443
+localhost:8444
+localhost:8445
+localhost:8446
+
+# Example real domain (uncomment to test)
+# www.baidu.com
+# www.google.com

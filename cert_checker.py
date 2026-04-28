@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 import argparse
 import io
+import re
 import socket
 import ssl
 import csv
 import json
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 try:
@@ -16,20 +17,102 @@ try:
 except ImportError:
     CRYPTOGRAPHY_AVAILABLE = False
 
+try:
+    from dateutil import parser as date_parser
+    DATEUTIL_AVAILABLE = True
+except ImportError:
+    DATEUTIL_AVAILABLE = False
+
 RED = "\033[91m"
 GREEN = "\033[92m"
 YELLOW = "\033[93m"
 RESET = "\033[0m"
 
+DATE_FORMATS = [
+    "%b %d %H:%M:%S %Y %Z",
+    "%b %d %H:%M:%S %Y",
+    "%Y-%m-%d %H:%M:%S%z",
+    "%Y-%m-%d %H:%M:%S",
+    "%Y-%m-%dT%H:%M:%SZ",
+    "%Y-%m-%dT%H:%M:%S%z",
+    "%Y%m%d%H%M%SZ",
+    "%Y%m%d%H%M%S",
+    "%a, %d %b %Y %H:%M:%S %Z",
+    "%a, %d %b %Y %H:%M:%S",
+]
+
 
 def parse_cert_date(date_str):
-    try:
-        return datetime.strptime(date_str, "%b %d %H:%M:%S %Y %Z").replace(tzinfo=timezone.utc)
-    except ValueError:
+    if not date_str or not isinstance(date_str, str):
+        return None
+    
+    date_str = date_str.strip()
+    
+    if DATEUTIL_AVAILABLE:
         try:
-            return datetime.strptime(date_str, "%Y-%m-%d %H:%M:%S%z")
+            parsed = date_parser.parse(date_str, fuzzy=True)
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed
+        except (ValueError, TypeError):
+            pass
+    
+    for fmt in DATE_FORMATS:
+        try:
+            parsed = datetime.strptime(date_str, fmt)
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed
         except ValueError:
-            raise ValueError(f"Unsupported date format: {date_str}")
+            continue
+    
+    parsed = try_parse_with_regex(date_str)
+    if parsed:
+        return parsed
+    
+    return None
+
+
+def try_parse_with_regex(date_str):
+    patterns = [
+        r'(\w{3})\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})\s+(\d{4})\s*(\w+)?',
+        r'(\d{4})-(\d{2})-(\d{2})\s*[T\s]?(\d{2}):(\d{2}):(\d{2})\s*([+-]\d{2}:?\d{2}|Z)?',
+        r'(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})\s*Z?',
+    ]
+    
+    month_map = {
+        'jan': 1, 'feb': 2, 'mar': 3, 'apr': 4, 'may': 5, 'jun': 6,
+        'jul': 7, 'aug': 8, 'sep': 9, 'oct': 10, 'nov': 11, 'dec': 12
+    }
+    
+    for pattern in patterns:
+        match = re.search(pattern, date_str, re.IGNORECASE)
+        if match:
+            try:
+                groups = match.groups()
+                
+                if groups[0].lower() in month_map:
+                    month = month_map[groups[0].lower()]
+                    day = int(groups[1])
+                    hour = int(groups[2])
+                    minute = int(groups[3])
+                    second = int(groups[4])
+                    year = int(groups[5])
+                    return datetime(year, month, day, hour, minute, second, tzinfo=timezone.utc)
+                
+                elif len(groups) >= 6 and groups[0].isdigit():
+                    year = int(groups[0])
+                    month = int(groups[1])
+                    day = int(groups[2])
+                    hour = int(groups[3]) if len(groups) > 3 else 0
+                    minute = int(groups[4]) if len(groups) > 4 else 0
+                    second = int(groups[5]) if len(groups) > 5 else 0
+                    return datetime(year, month, day, hour, minute, second, tzinfo=timezone.utc)
+                    
+            except (ValueError, IndexError):
+                continue
+    
+    return None
 
 
 def get_ssl_cert_info(host, port=443, timeout=5):
